@@ -1,4 +1,4 @@
-//! Raw packed-project DAT version 20, with explicit caller-supplied dimensions.
+//! Raw packed-project DAT versions 20 and 21 with explicit caller-supplied dimensions.
 //!
 //! Payload arrays, names and blobs are borrowed without interpreting terrain,
 //! materials, transforms or gameplay roles. Other DAT envelopes are unsupported.
@@ -52,16 +52,22 @@ pub enum ParseError {
     AllocationFailed { context: &'static str },
 }
 
+/// A validated version 20 packed DAT document.
+pub type PackedV20<'a> = Packed<'a, TileV20<'a>>;
+
+/// A validated version 21 packed DAT document retaining each tile extension.
+pub type PackedV21<'a> = Packed<'a, TileV21<'a>>;
+
 /// Immutable validated document; only descriptor vectors are owned.
 #[derive(Debug)]
-pub struct PackedV20<'a> {
+pub struct Packed<'a, T> {
     source: &'a [u8],
     header: Header<'a>,
     quads_per_tile: u32,
-    tiles: Vec<TileV20<'a>>,
+    tiles: Vec<T>,
     consumed_len: usize,
 }
-impl<'a> PackedV20<'a> {
+impl<'a, T> Packed<'a, T> {
     pub fn source(&self) -> &'a [u8] {
         self.source
     }
@@ -72,7 +78,7 @@ impl<'a> PackedV20<'a> {
     pub fn quads_per_tile(&self) -> u32 {
         self.quads_per_tile
     }
-    pub fn tiles(&self) -> &[TileV20<'a>] {
+    pub fn tiles(&self) -> &[T] {
         &self.tiles
     }
     pub fn consumed_len(&self) -> usize {
@@ -99,9 +105,31 @@ pub struct Name<'a> {
     /// Exact source bytes, excluding the NUL terminator; no UTF-8 assumption.
     pub bytes: &'a [u8],
 }
+/// A version 20 tile consists of the common fields alone.
+pub type TileV20<'a> = Tile<'a>;
+
+/// A version 21 tile with its extension framed separately from shared fields.
 #[derive(Debug)]
-pub struct TileV20<'a> {
-    /// Entire counted tile, including its five section-count words.
+pub struct TileV21<'a> {
+    pub common: Tile<'a>,
+    pub extension: TileExtensionV21,
+}
+
+/// Raw version 21 tile fields between the two common prefix words.
+#[derive(Debug)]
+pub struct TileExtensionV21 {
+    pub source_range: Range<usize>,
+    pub word: u32,
+    /// The exact serialized byte. Any nonzero value includes the rectangle.
+    pub marker: u8,
+    /// Four raw little-endian words when the marker is nonzero.
+    pub rectangle_words: Option<[u32; 4]>,
+}
+
+/// Fields with a shared layout in both supported tile versions.
+#[derive(Debug)]
+pub struct Tile<'a> {
+    /// Entire counted tile, including any extension and its five section-count words.
     pub source_range: Range<usize>,
     pub coordinates: [u32; 2],
     pub identifier: u32,
@@ -209,8 +237,44 @@ pub fn parse_packed_v20_with_limits<'a>(
     quads_per_tile: u32,
     limits: &Limits,
 ) -> Result<PackedV20<'a>, ParseError> {
-    read(input, quads_per_tile, limits, false)?;
-    read(input, quads_per_tile, limits, true)
+    read_packed(input, quads_per_tile, limits, 20, |common, _| common)
+}
+
+/// Parse the explicitly selected version 21 packed-project envelope.
+///
+/// Every tile contains an extra raw word and marker. Nonzero markers include
+/// four more raw words. The caller supplies the grid dimension independently
+/// of the DAT version. The shared sections retain the same raw representation
+/// as in version 20. Uses [`Limits::default`].
+pub fn parse_packed_v21(input: &[u8], quads_per_tile: u32) -> Result<PackedV21<'_>, ParseError> {
+    parse_packed_v21_with_limits(input, quads_per_tile, &Limits::default())
+}
+
+/// Parser with explicit limits and the same two-pass validation as
+/// [`parse_packed_v20_with_limits`]. Tile extensions count toward the consumed
+/// prefix limit.
+pub fn parse_packed_v21_with_limits<'a>(
+    input: &'a [u8],
+    quads_per_tile: u32,
+    limits: &Limits,
+) -> Result<PackedV21<'a>, ParseError> {
+    read_packed(input, quads_per_tile, limits, 21, |common, extension| {
+        TileV21 {
+            common,
+            extension: extension.expect("parsed a version 21 tile"),
+        }
+    })
+}
+
+fn read_packed<'a, T>(
+    input: &'a [u8],
+    q: u32,
+    limits: &Limits,
+    version: u32,
+    make_tile: impl Fn(Tile<'a>, Option<TileExtensionV21>) -> T,
+) -> Result<Packed<'a, T>, ParseError> {
+    read(input, q, limits, version, false, &make_tile)?;
+    read(input, q, limits, version, true, &make_tile)
 }
 
 fn overflow(context: &'static str) -> ParseError {
@@ -279,6 +343,25 @@ impl<'a> Reader<'a, '_> {
     fn byte(&mut self, context: &'static str) -> Result<u8, ParseError> {
         Ok(self.take(1, context)?[0])
     }
+    fn tile_extension_v21(&mut self) -> Result<TileExtensionV21, ParseError> {
+        let start = self.offset;
+        let word = self.word("v21 tile extension word")?;
+        let marker = self.byte("v21 tile extension marker")?;
+        let mut rectangle_words = None;
+        if marker != 0 {
+            let mut words = [0; 4];
+            for word in &mut words {
+                *word = self.word("v21 tile rectangle")?;
+            }
+            rectangle_words = Some(words);
+        }
+        Ok(TileExtensionV21 {
+            source_range: start..self.offset,
+            word,
+            marker,
+            rectangle_words,
+        })
+    }
     fn name(&mut self, context: &'static str) -> Result<Name<'a>, ParseError> {
         let remaining = &self.source[self.offset..];
         let prefix_room = self.limits.max_parsed_bytes.saturating_sub(self.offset);
@@ -333,12 +416,14 @@ impl<'a> Reader<'a, '_> {
     }
 }
 
-fn read<'a>(
+fn read<'a, T>(
     input: &'a [u8],
     q: u32,
     limits: &Limits,
+    expected_version: u32,
     store: bool,
-) -> Result<PackedV20<'a>, ParseError> {
+    make_tile: &impl Fn(Tile<'a>, Option<TileExtensionV21>) -> T,
+) -> Result<Packed<'a, T>, ParseError> {
     let mut r = Reader {
         source: input,
         offset: 0,
@@ -347,7 +432,7 @@ fn read<'a>(
         limits,
     };
     let version = r.word("version")?;
-    if version != 20 {
+    if version != expected_version {
         return Err(ParseError::UnsupportedVersion { version });
     }
     if q == 0 {
@@ -362,7 +447,7 @@ fn read<'a>(
     let quad_size = product(dimension, dimension, "tile dimensions")?;
     let minimum_tile = product(grid_size, 3, "tile dimensions")?
         .checked_add(quad_size)
-        .and_then(|bytes| bytes.checked_add(40))
+        .and_then(|bytes| bytes.checked_add(if version == 21 { 45 } else { 40 }))
         .ok_or_else(|| overflow("tile dimensions"))?;
     let words = [version, r.word("header words")?, r.word("header words")?];
     let name = r.name("header name")?;
@@ -388,7 +473,13 @@ fn read<'a>(
             r.take(grid_size, "grid 2")?,
         ];
         let quad_bytes = r.take(quad_size, "quad bytes")?;
-        let prefix_words = [r.word("tile prefix words")?, r.word("tile prefix words")?];
+        let first_prefix_word = r.word("tile prefix words")?;
+        let extension = if version == 21 {
+            Some(r.tile_extension_v21()?)
+        } else {
+            None
+        };
+        let prefix_words = [first_prefix_word, r.word("tile prefix words")?];
         let layer_count = r.count("layers")?;
         let layer_minimum = if layer_count == 0 {
             0
@@ -497,7 +588,7 @@ fn read<'a>(
             }
         }
         if store {
-            tiles.push(TileV20 {
+            let common = Tile {
                 source_range: start..r.offset,
                 coordinates,
                 identifier,
@@ -509,10 +600,11 @@ fn read<'a>(
                 section_b,
                 section_c,
                 section_d,
-            });
+            };
+            tiles.push(make_tile(common, extension));
         }
     }
-    Ok(PackedV20 {
+    Ok(Packed {
         source: input,
         header,
         quads_per_tile: q,
