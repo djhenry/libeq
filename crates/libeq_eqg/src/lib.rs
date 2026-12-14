@@ -5,8 +5,10 @@
 //! classic versionless EQGP packed samples. [`lod`] retains raw EQLOD text rows
 //! without numeric interpretation and [`terrain_project`] borrows EQTZP text
 //! tokens without interpreting project fields. [`terrain_dat`] reads explicitly
-//! selected packed DAT v20 records. Archive extraction belongs to `libeq_pfs`.
+//! selected packed DAT v20 records. [`ecosystem`] reads raw ECO sections and layer
+//! fields. Archive extraction belongs to `libeq_pfs`.
 
+pub mod ecosystem;
 pub mod lighting;
 pub mod lod;
 pub mod terrain_dat;
