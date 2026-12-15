@@ -591,3 +591,123 @@ fn late_final_record_rejection_allocates_nothing_before_complete_preflight() {
         "allocation control={control_count}, late rejection={rejection_count}, successful descriptors={success_count}"
     );
 }
+
+fn v21_fixture() -> Vec<u8> {
+    let mut source = fixture();
+    source[0..4].copy_from_slice(&21u32.to_le_bytes());
+    let mut extra = Vec::new();
+    word(&mut extra, 0x1234_4321);
+    extra.push(0);
+    source.splice(147..147, extra);
+    let mut extra = Vec::new();
+    word(&mut extra, 0x8765_5678);
+    extra.push(0x80);
+    for value in [0xff80_0000, 0x7fc0_1234, 0x8000_0000, 0x0102_0304] {
+        word(&mut extra, value);
+    }
+    source.splice(537..537, extra);
+    source
+}
+
+#[test]
+fn packed_v21_preserves_both_extension_branches_and_following_records() {
+    let bytes = v21_fixture();
+    let parsed: terrain_dat::PackedV21<'_> = terrain_dat::parse_packed_v21(&bytes, 2).unwrap();
+    assert_eq!(parsed.header().words, [21, 0x1122_3344, 0x5566_7788]);
+    assert_eq!(parsed.header().source_range, 0..19);
+    assert_eq!(parsed.quads_per_tile(), 2);
+    assert_eq!(parsed.tiles().len(), 2);
+    assert_eq!(parsed.consumed_len(), 815);
+    borrowed(parsed.trailing_data(), &bytes, 815..820);
+
+    let [first, second] = parsed.tiles() else {
+        panic!("expected two tiles")
+    };
+    assert_eq!(first.common.source_range, 19..409);
+    assert_eq!(first.extension.source_range, 147..152);
+    assert_eq!(first.extension.word, 0x1234_4321);
+    assert_eq!(first.extension.marker, 0);
+    assert_eq!(first.extension.rectangle_words, None);
+    assert_eq!(first.common.prefix_words, [0x1111_2222, 0x3333_4444]);
+    assert_eq!(first.common.layers[0].source_range, 160..162);
+    borrowed(first.common.section_d[0].blob, &bytes, 361..409);
+
+    assert_eq!(second.common.source_range, 409..815);
+    assert_eq!(second.extension.source_range, 537..558);
+    assert_eq!(second.extension.word, 0x8765_5678);
+    assert_eq!(second.extension.marker, 0x80);
+    assert_eq!(
+        second.extension.rectangle_words,
+        Some([0xff80_0000, 0x7fc0_1234, 0x8000_0000, 0x0102_0304])
+    );
+    assert_eq!(second.common.prefix_words, [0x1111_2223, 0x3333_4445]);
+    assert_eq!(second.common.layers[0].source_range, 566..568);
+    assert_eq!(second.common.section_a[0].source_range, 587..636);
+    assert_eq!(second.common.section_b[0].source_range, 640..704);
+    assert_eq!(second.common.section_c[0].source_range, 708..760);
+    assert_eq!(second.common.section_d[0].source_range, 764..815);
+    borrowed(second.common.section_d[0].blob, &bytes, 767..815);
+    assert_eq!(
+        terrain_dat::parse_packed_v20(&bytes, 2).unwrap_err(),
+        ParseError::UnsupportedVersion { version: 21 }
+    );
+    assert_eq!(
+        terrain_dat::parse_packed_v21(&fixture(), 2).unwrap_err(),
+        ParseError::UnsupportedVersion { version: 20 }
+    );
+}
+
+#[test]
+fn packed_v21_checks_extension_truncation_and_complete_prefix_budget() {
+    let bytes = v21_fixture();
+    for end in 0..815 {
+        assert!(
+            matches!(
+                terrain_dat::parse_packed_v21(&bytes[..end], 2),
+                Err(ParseError::Truncated { .. })
+            ),
+            "end={end}"
+        );
+    }
+    assert_eq!(
+        terrain_dat::parse_packed_v21(&bytes[..815], 2)
+            .unwrap()
+            .consumed_len(),
+        815
+    );
+    let limits = Limits {
+        max_tiles: 2,
+        max_records: 14,
+        max_name_bytes: 41,
+        max_parsed_bytes: 815,
+    };
+    assert!(terrain_dat::parse_packed_v21_with_limits(&bytes, 2, &limits).is_ok());
+    assert_eq!(
+        terrain_dat::parse_packed_v21_with_limits(
+            &bytes,
+            2,
+            &Limits {
+                max_parsed_bytes: 814,
+                ..limits
+            },
+        )
+        .unwrap_err(),
+        ParseError::LimitExceeded {
+            resource: "parsed bytes",
+            limit: 814,
+            requested: 815
+        }
+    );
+    ALLOCATIONS.with(|count| count.set(0));
+    COUNTING.with(|enabled| enabled.set(true));
+    let rejected = terrain_dat::parse_packed_v21(&bytes[..814], 2);
+    COUNTING.with(|enabled| enabled.set(false));
+    assert_eq!(ALLOCATIONS.with(Cell::get), 0);
+    assert!(matches!(
+        rejected,
+        Err(ParseError::Truncated {
+            context: "section D blob",
+            ..
+        })
+    ));
+}
