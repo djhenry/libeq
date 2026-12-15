@@ -22,7 +22,7 @@ pub struct Project<'a> {
 /// One token, including its original position and untrimmed spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token<'a> {
-    /// Zero-based byte offset of the first token byte in [`Project::source`].
+    /// Zero-based byte offset of the first token byte in the original input.
     pub byte_offset: usize,
     /// Bytes before SPACE, TAB, LF, NUL or EOF, after skipping leading whitespace.
     /// Trailing CR, VT and FF remain in this slice.
@@ -56,32 +56,35 @@ impl<'a> Project<'a> {
     /// Iteration stops before the first NUL. Each call starts an independent
     /// linear pass and borrows the input, not this project handle.
     pub fn tokens(&self) -> impl Iterator<Item = Token<'a>> + 'a + use<'a> {
-        let source = &self.source[..self.end];
-        let mut cursor = 0;
-        std::iter::from_fn(move || {
-            while cursor < source.len() && whitespace(source[cursor]) {
-                cursor += 1;
-            }
-            if cursor == source.len() {
-                return None;
-            }
-            let start = cursor;
-            while cursor < source.len() && !matches!(source[cursor], b' ' | b'\t' | b'\n') {
-                cursor += 1;
-            }
-            let raw = &source[start..cursor];
-            let mut trimmed = raw.len();
-            while trimmed > 0 && whitespace(raw[trimmed - 1]) {
-                trimmed -= 1;
-            }
-            let bytes = &raw[..trimmed];
-            Some(Token {
-                byte_offset: start,
-                raw,
-                bytes,
-            })
-        })
+        text_tokens(&self.source[..self.end])
     }
+}
+
+pub(crate) fn text_tokens(source: &[u8]) -> impl Iterator<Item = Token<'_>> + '_ {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        while cursor < source.len() && whitespace(source[cursor]) {
+            cursor += 1;
+        }
+        if cursor == source.len() {
+            return None;
+        }
+        let start = cursor;
+        while cursor < source.len() && !matches!(source[cursor], b' ' | b'\t' | b'\n') {
+            cursor += 1;
+        }
+        let raw = &source[start..cursor];
+        let mut trimmed = raw.len();
+        while trimmed > 0 && whitespace(raw[trimmed - 1]) {
+            trimmed -= 1;
+        }
+        let bytes = &raw[..trimmed];
+        Some(Token {
+            byte_offset: start,
+            raw,
+            bytes,
+        })
+    })
 }
 
 /// Validate an exact `EQTZP` first token at byte zero, borrowing all input bytes.
