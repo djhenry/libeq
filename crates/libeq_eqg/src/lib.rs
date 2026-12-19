@@ -11,6 +11,7 @@
 pub mod ecosystem;
 pub mod lighting;
 pub mod lod;
+pub mod object_group;
 pub mod terrain_dat;
 pub mod terrain_project;
 pub mod zone;

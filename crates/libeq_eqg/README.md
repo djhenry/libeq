@@ -20,6 +20,13 @@ conversion, rendering, and collision policy belong to the consuming application.
   quads per tile, retaining all counted raw records.
 - `terrain_project::parse`: borrow EQTZP project-text tokens and an explicit
   first-NUL boundary without interpreting fields or loading terrain.
+- `object_group::parse`: read the TOG text profile with one
+  `*BEGIN_OBJECTGROUP` block and any number of `*BEGIN_OBJECT` blocks.
+  It preserves the ordered `*NAME`, `*POSITION`, `*ROTATION`, `*SCALE` and
+  two-operand `*FILE` directives. The group directive starts the profile,
+  and bytes after the first NUL are available as an opaque suffix. Area
+  blocks produce a structural error. Resource lookup, defaults and
+  transform composition belong to the caller.
 - `lighting::parse` / `parse_with_limits`: read classic EQGP packed lighting
   samples without assigning color, coverage, provider, or mesh-association meanings.
 
