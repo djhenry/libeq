@@ -27,6 +27,12 @@ conversion, rendering, and collision policy belong to the consuming application.
   and bytes after the first NUL are available as an opaque suffix. Area
   blocks produce a structural error. Resource lookup, defaults and
   transform composition belong to the caller.
+- `water_dat::parse`: read an explicitly selected Water.dat catalog with
+  named sheets, indexed surface materials, or both. Records preserve the
+  spelling, source order and byte offsets of bounds, heights, IDs, surface
+  parameters and texture references. The reader checks section boundaries and
+  operand counts. Numeric validation, material lookup and water behavior belong
+  to the caller.
 - `lighting::parse` / `parse_with_limits`: read classic EQGP packed lighting
   samples without assigning color, coverage, provider, or mesh-association meanings.
 
