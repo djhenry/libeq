@@ -136,6 +136,74 @@ fn malformed_blocks_and_wrong_scope_are_rejected() {
 }
 
 #[test]
+fn object_relationships_preserve_targets_and_distance_tokens() {
+    let bytes = b"*OBJECTPART *LAYER ground *RELATIONSHIP canopy\r\n\
+        *MINDISTANCE 0 *MAXDISTANCE +1.50 *END_RELATIONSHIP \
+        *RELATIONSHIP trunk *MINDISTANCE .2 *MAXDISTANCE 2e0 *END_RELATIONSHIP \
+        *OBJECT stone *END_LAYER *END_OBJECTPART";
+    let doc = ecosystem::parse(bytes).unwrap();
+    let records: Vec<_> = doc.records().collect();
+    let actual: Vec<_> = records[2..11]
+        .iter()
+        .map(|r| (r.kind, r.key.bytes, r.value.map(|v| v.bytes)))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (
+                K::BeginRelationship,
+                b"*RELATIONSHIP".as_slice(),
+                Some(b"canopy".as_slice())
+            ),
+            (K::Property, b"*MINDISTANCE", Some(b"0")),
+            (K::Property, b"*MAXDISTANCE", Some(b"+1.50")),
+            (K::EndRelationship, b"*END_RELATIONSHIP", None),
+            (K::BeginRelationship, b"*RELATIONSHIP", Some(b"trunk")),
+            (K::Property, b"*MINDISTANCE", Some(b".2")),
+            (K::Property, b"*MAXDISTANCE", Some(b"2e0")),
+            (K::EndRelationship, b"*END_RELATIONSHIP", None),
+            (K::Property, b"*OBJECT", Some(b"stone")),
+        ]
+    );
+    let target = records[2].value.unwrap();
+    assert_eq!(target.raw, b"canopy\r");
+    assert_eq!(&bytes[target.byte_offset..][..target.raw.len()], target.raw);
+}
+
+#[test]
+fn relationship_scope_and_end_are_checked() {
+    for bytes in [
+        b"*OBJECTPART *RELATIONSHIP canopy".as_slice(),
+        b"*FLORAPART *LAYER ground *RELATIONSHIP canopy",
+        b"*TEXTUREPART *LAYER ground *RELATIONSHIP canopy",
+        b"*OBJECTPART *LAYER ground *MINDISTANCE 0",
+        b"*OBJECTPART *LAYER ground *RELATIONSHIP canopy *DENSITY 1",
+        b"*OBJECTPART *LAYER ground *RELATIONSHIP canopy *RELATIONSHIP trunk",
+        b"*OBJECTPART *LAYER ground *RELATIONSHIP canopy *END_LAYER",
+    ] {
+        assert!(matches!(
+            ecosystem::parse(bytes),
+            Err(ParseError::UnexpectedDirective { .. })
+        ));
+    }
+    let missing = b"*OBJECTPART *LAYER ground *RELATIONSHIP";
+    assert_eq!(
+        ecosystem::parse(missing).unwrap_err(),
+        ParseError::MissingValue {
+            offset: missing.len() - b"*RELATIONSHIP".len()
+        }
+    );
+    let unclosed = b"*OBJECTPART *LAYER ground *RELATIONSHIP canopy *MINDISTANCE 0";
+    assert_eq!(
+        ecosystem::parse(unclosed).unwrap_err(),
+        ParseError::Unclosed {
+            expected: "*END_RELATIONSHIP",
+            offset: unclosed.len()
+        }
+    );
+}
+
+#[test]
 fn byte_limit_counts_original_input_including_the_suffix() {
     let bytes = b"*TEXTUREPART *END_TEXTUREPART\0opaque";
     assert!(ecosystem::parse_with_limit(bytes, bytes.len()).is_ok());

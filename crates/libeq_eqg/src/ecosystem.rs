@@ -40,11 +40,14 @@ pub enum RecordKind {
     EndLayer,
     BeginChildLayer,
     EndChildLayer,
+    BeginRelationship,
+    EndRelationship,
     Property,
 }
 
 /// One directive and its raw value when the supported grammar supplies one.
-/// Begin-layer records carry the layer name as their value.
+/// Begin-layer records carry the layer name. A begin-relationship record
+/// carries the relationship's target name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record<'a> {
     pub kind: RecordKind,
@@ -84,7 +87,8 @@ impl<'a> Ecosystem<'a> {
 ///
 /// This profile accepts the case-sensitive texture, object and flora blocks
 /// and their scoped layer directives. Texture layers can contain child
-/// layers. Numeric spelling and resource names are preserved for consumers.
+/// layers, and object layers can contain relationship blocks. Numeric spelling
+/// and resource names are preserved for consumers.
 /// See [parse_with_limit] for framing and work bounds.
 ///
 /// ```
@@ -132,6 +136,7 @@ enum Block {
     Section(Part),
     Layer(Part),
     ChildLayer,
+    Relationship,
 }
 
 impl Block {
@@ -143,6 +148,7 @@ impl Block {
             Self::Section(Part::Flora) => Some("*END_FLORAPART"),
             Self::Layer(_) => Some("*END_LAYER"),
             Self::ChildLayer => Some("*END_CHILDLAYER"),
+            Self::Relationship => Some("*END_RELATIONSHIP"),
         }
     }
 }
@@ -192,6 +198,9 @@ fn record<'a>(
         (Layer(part), b"*END_LAYER") => (EndLayer, Section(part)),
         (Layer(Part::Texture), b"*CHILDLAYER") => (BeginChildLayer, ChildLayer),
         (ChildLayer, b"*END_CHILDLAYER") => (EndChildLayer, Layer(Part::Texture)),
+        (Layer(Part::Object), b"*RELATIONSHIP") => (BeginRelationship, Relationship),
+        (Relationship, b"*END_RELATIONSHIP") => (EndRelationship, Layer(Part::Object)),
+        (Relationship, b"*MINDISTANCE" | b"*MAXDISTANCE") => (Property, Relationship),
         (Layer(part), field) if is_property(part, field) => (Property, *block),
         (ChildLayer, field) if is_property(Part::Texture, field) => (Property, ChildLayer),
         _ => {
@@ -200,7 +209,10 @@ fn record<'a>(
             });
         }
     };
-    let value = if matches!(kind, BeginLayer | BeginChildLayer | Property) {
+    let value = if matches!(
+        kind,
+        BeginLayer | BeginChildLayer | BeginRelationship | Property
+    ) {
         Some(tokens.next().ok_or(ParseError::MissingValue {
             offset: key.byte_offset,
         })?)
